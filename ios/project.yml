@@ -1,0 +1,40 @@
+# Captain for iPhone. XcodeGen turns this into Captain.xcodeproj (CI runs
+# `xcodegen generate`; the generated project is not committed).
+#
+# It imports call recordings (Apple's own Phone-app recording, shared from
+# Notes or Files), transcribes them with speaker labels, and writes them up,
+# using the same backend as the Mac app.
+name: Captain
+options:
+  bundleIdPrefix: co.capemount
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Captain:
+    type: application
+    platform: iOS
+    sources:
+      - path: Captain
+        excludes: ["Info.plist"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.capemount.captain.ios
+        PRODUCT_NAME: Captain
+        INFOPLIST_FILE: Captain/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        # Unsigned on CI; Sideloadly or AltStore signs it with your Apple ID.
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+schemes:
+  Captain:
+    build:
+      targets:
+        Captain: all

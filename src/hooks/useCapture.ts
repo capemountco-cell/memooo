@@ -31,7 +31,11 @@ const MAX_QUEUED = CAPTURE_RATE;
 /** Collect this much call audio before sending it, so gaps between bursts don't chop words (150 ms). */
 const CALL_CUSHION = Math.round(CAPTURE_RATE * 0.15);
 
-const MAX_RECONNECTS = 3;
+/** Microphone level history; the overlay shows the newest few when shrunk. */
+export const LEVEL_BARS = 40;
+/** How long to wait for macOS to start the call's audio before going on with the microphone alone. */
+const CALL_AUDIO_TIMEOUT_MS = 5_000;
+const MAX_RECONNECTS = 5;
 /** Lines kept for the overlay's conversation view. */
 const RECENT_LINES = 12;
 
@@ -47,8 +51,8 @@ const DEMO_LINES: Segment[] = [
  * `elapsedSecs` is read when a stream opens, so timestamps count from the
  * start of the meeting even after a pause or a reconnect.
  */
-export function useCapture(active: boolean, noteId: string | null, elapsedSecs: number, bars: number): Capture {
-  const [levels, setLevels] = useState<number[]>(() => Array(bars).fill(0));
+export function useCapture(active: boolean, noteId: string | null, elapsedSecs: number): Capture {
+  const [levels, setLevels] = useState<number[]>(() => Array(LEVEL_BARS).fill(0));
   const [mic, setMic] = useState<MicState>("off");
   const [transcript, setTranscript] = useState<TranscriptState>("off");
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +77,7 @@ export function useCapture(active: boolean, noteId: string | null, elapsedSecs: 
       setTranscript("off");
       setCallAudio("off");
       setInterim("");
-      setLevels(Array(bars).fill(0));
+      setLevels(Array(LEVEL_BARS).fill(0));
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -136,6 +140,14 @@ export function useCapture(active: boolean, noteId: string | null, elapsedSecs: 
         };
       } catch (cause) {
         if (stopped) return;
+        // A failed token request (a blip in the connection, a cold server)
+        // is retried like a dropped stream, not treated as the end.
+        if (reconnects < MAX_RECONNECTS) {
+          reconnects += 1;
+          setTranscript("connecting");
+          retryTimer = window.setTimeout(() => void connect(sampleRate, channels), 1000 * reconnects);
+          return;
+        }
         setTranscript("error");
         setError(cause instanceof Error ? cause.message : String(cause));
       }
@@ -187,12 +199,23 @@ export function useCapture(active: boolean, noteId: string | null, elapsedSecs: 
           // Hear the call too, when macOS allows it and the rates line up.
           if (nativeAvailable() && sampleRate === CAPTURE_RATE) {
             try {
-              await startSystemAudio((chunk) => callQueue.push(chunk));
+              // Never let a slow or unanswered macOS prompt hold up transcription.
+              await Promise.race([
+                startSystemAudio((chunk) => callQueue.push(chunk)),
+                new Promise<never>((_, reject) =>
+                  window.setTimeout(
+                    () => reject(new Error("The Mac's audio took too long to start, so only the microphone is used.")),
+                    CALL_AUDIO_TIMEOUT_MS,
+                  ),
+                ),
+              ]);
               if (stopped) return;
               callAudioOn = true;
               setCallAudio("on");
               setCallAudioNote(null);
             } catch (cause) {
+              // If it does start late, don't leave it running unheard.
+              void stopSystemAudio().catch(() => undefined);
               setCallAudio("unavailable");
               setCallAudioNote(cause instanceof Error ? cause.message : String(cause));
             }
@@ -237,8 +260,10 @@ export function useCapture(active: boolean, noteId: string | null, elapsedSecs: 
       void context?.close();
       if (callAudioOn) void stopSystemAudio();
     };
-    // elapsedSecs is read through a ref on purpose: a ticking clock must not restart capture.
-  }, [active, noteId, bars]);
+    // elapsedSecs is read through a ref on purpose: a ticking clock must not
+    // restart capture. Nothing about how the overlay is drawn (shrunk to a
+    // pill or not) may restart it either: every restart drops words.
+  }, [active, noteId]);
 
   return { levels, mic, transcript, error, lines, interim, callAudio, callAudioNote };
 }

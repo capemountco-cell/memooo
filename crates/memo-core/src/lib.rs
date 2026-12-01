@@ -114,16 +114,27 @@ pub fn append_segments(
             continue;
         }
         changed = true;
-        match note.transcript.last_mut() {
-            Some(last) if continues_turn(last, &incoming) => {
-                last.text.push(' ');
-                last.text.push_str(text);
+        // Your microphone and the call are transcribed separately, so their
+        // lines don't always arrive in the order they were said. Each line goes
+        // in where it belongs in time, not simply at the end.
+        let at = note
+            .transcript
+            .iter()
+            .rposition(|line| line.start_secs <= incoming.start_secs)
+            .map_or(0, |i| i + 1);
+        match at.checked_sub(1).map(|i| &mut note.transcript[i]) {
+            Some(previous) if continues_turn(previous, &incoming) => {
+                previous.text.push(' ');
+                previous.text.push_str(text);
             }
-            _ => note.transcript.push(Segment {
-                speaker: incoming.speaker,
-                start_secs: incoming.start_secs,
-                text: text.to_string(),
-            }),
+            _ => note.transcript.insert(
+                at,
+                Segment {
+                    speaker: incoming.speaker,
+                    start_secs: incoming.start_secs,
+                    text: text.to_string(),
+                },
+            ),
         }
     }
     if !changed {
@@ -213,6 +224,48 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_file(store.path());
+    }
+
+    #[test]
+    fn lines_arriving_late_go_in_time_order() {
+        let mut store = store("order");
+        let note = store.create(1).unwrap();
+        let said = |speaker: &str, at: u64, text: &str| Segment {
+            speaker: speaker.into(),
+            start_secs: at,
+            text: text.into(),
+        };
+        append_segments(
+            &mut store,
+            &note.id,
+            vec![said("You", 10, "Sounds good to me.")],
+            2,
+        )
+        .unwrap();
+        // The call's channel finishes its line for 4s only after yours for 10s.
+        append_segments(
+            &mut store,
+            &note.id,
+            vec![said("Speaker 2", 4, "Can we ship Friday?")],
+            3,
+        )
+        .unwrap();
+        let after = append_segments(
+            &mut store,
+            &note.id,
+            vec![said("Speaker 2", 14, "Great.")],
+            4,
+        )
+        .unwrap();
+        let order: Vec<(&str, u64)> = after
+            .transcript
+            .iter()
+            .map(|line| (line.speaker.as_str(), line.start_secs))
+            .collect();
+        assert_eq!(
+            order,
+            vec![("Speaker 2", 4), ("You", 10), ("Speaker 2", 14)]
+        );
     }
 
     #[test]
