@@ -143,6 +143,7 @@ Deno.serve(async (req) => {
     const detail = await response.text();
     console.error("OpenAI error", response.status, detail.slice(0, 500));
     if (response.status === 401) return reply(503, { error: "Answers are misconfigured: the OpenAI API key was rejected." });
+    if (response.status === 429 && detail.includes("insufficient_quota")) return reply(402, { error: "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again." });
     if (response.status === 429) return reply(429, { error: "Captain is busy right now. Try again in a moment." });
     return reply(502, { error: `The answer service failed (${response.status}).` });
   }

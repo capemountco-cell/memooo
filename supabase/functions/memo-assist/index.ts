@@ -145,8 +145,10 @@ Deno.serve(async (req) => {
           const reason =
             response.status === 401
               ? "Live help is misconfigured: the OpenAI API key was rejected."
-              : response.status === 429
-                ? "Captain is busy right now (or the OpenAI account is out of credit). Try again in a moment."
+              : response.status === 429 && detail.includes("insufficient_quota")
+                ? "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again."
+                : response.status === 429
+                ? "Captain is busy right now. Try again in a moment."
                 : `Live help failed (${response.status}). Try again.`;
           controller.enqueue(encoder.encode(`(${reason})`));
           return;

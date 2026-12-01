@@ -170,7 +170,9 @@ Deno.serve(async (req) => {
       return reply(503, { error: "Write-ups are misconfigured: the OpenAI API key was rejected." });
     }
     if (response.status === 429) {
-      return reply(429, { error: "Captain is busy right now (or the OpenAI account is out of credit). Try again in a minute." });
+      // OpenAI uses 429 both for "slow down" and for an empty account.
+      if (detail.includes("insufficient_quota")) return reply(402, { error: "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again." });
+      return reply(429, { error: "Captain is busy right now. Try again in a minute." });
     }
     return reply(502, { error: `The write-up service failed (${response.status}). Try again.` });
   }
