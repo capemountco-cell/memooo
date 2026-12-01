@@ -47,7 +47,7 @@ export function Mini() {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const capture = useCapture(live && !recording.paused, recording.noteId, recording.elapsedSecs, collapsed ? 12 : 40);
+  const capture = useCapture(live && !recording.paused, recording.noteId, recording.elapsedSecs);
   const liveAnswers = useLiveAnswers(recording.noteId, capture.lines, recording.elapsedSecs);
   const convo = useRef<HTMLDivElement>(null);
 
@@ -136,7 +136,7 @@ export function Mini() {
       <button type="button" className="ov-pill drag" data-tauri-drag-region onClick={() => collapse(false)}>
         {live && <span className="rec-dot" />}
         {live ? <span>{clock(recording.elapsedSecs)}</span> : <CaptainWordmark height={20} />}
-        <Waveform levels={capture.levels} height={18} />
+        <Waveform levels={capture.levels.slice(-12)} height={18} />
         <span className="ov-pill-expand" aria-label="Expand">
           <ExpandIcon />
         </span>
