@@ -5,12 +5,17 @@
 // recent transcript. The model answers only when those sources clearly do,
 // marking each claim with the source it came from ([1], [2]); otherwise it
 // says nothing was found, so the overlay shows "Nothing certain found" rather
-// than a confident guess. The key is OPENAI_API_KEY in the function secrets;
-// OPENAI_MODEL may name a different model than the default.
+// than a confident guess. The Anthropic API key stays in this function's
+// secrets as ANTHROPIC_API_KEY.
 
+import Anthropic from "npm:@anthropic-ai/sdk@1.8.0";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-5";
+/** The API says so when the account has run out of credits (a 400, not a 402). */
+function outOfCredit(error: unknown): boolean {
+  return error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message);
+}
+
 const MAX_PER_HOUR = 200;
 const MAX_TRANSCRIPT_CHARS = 30_000;
 const MAX_SOURCES = 8;
@@ -76,8 +81,9 @@ function transcriptText(segments: Segment[]): string {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return reply(405, { error: "Use POST." });
-  const apiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!apiKey) return reply(503, { error: "Answers are not set up yet: OPENAI_API_KEY is missing." });
+  if (!Deno.env.get("ANTHROPIC_API_KEY")) {
+    return reply(503, { error: "Answers are not set up yet: ANTHROPIC_API_KEY is missing." });
+  }
 
   let input: { question?: string; transcript?: Segment[]; sources?: Source[] };
   try {
@@ -119,40 +125,24 @@ Deno.serve(async (req) => {
     `<past_notes>\n${numbered}\n</past_notes>`,
   ].join("\n\n");
 
-  let response: Response;
+  const client = new Anthropic();
   try {
-    response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: MODEL,
-        reasoning_effort: "low",
-        max_completion_tokens: 2000,
-        response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: SCHEMA } },
-        messages: [
-          { role: "system", content: SYSTEM },
-          { role: "user", content: userContent },
-        ],
-      }),
+    const message = await client.beta.messages.create({
+      model: "claude-opus-5-5",
+      max_tokens: 4000,
+      betas: ["server-side-fallback-2026-07-01"],
+      // If Claude Opus 5.5 declines, the API retries on a suitable model.
+      fallbacks: "default",
+      system: SYSTEM,
+      // An answer is wanted while the conversation is still on that question.
+      output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
+      messages: [{ role: "user", content: userContent }],
     });
-  } catch (error) {
-    console.error("Could not reach OpenAI", error);
-    return reply(502, { error: "Couldn't reach the answer service." });
-  }
-  if (!response.ok) {
-    const detail = await response.text();
-    console.error("OpenAI error", response.status, detail.slice(0, 500));
-    if (response.status === 401) return reply(503, { error: "Answers are misconfigured: the OpenAI API key was rejected." });
-    if (response.status === 429 && detail.includes("insufficient_quota")) return reply(402, { error: "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again." });
-    if (response.status === 429) return reply(429, { error: "Captain is busy right now. Try again in a moment." });
-    return reply(502, { error: `The answer service failed (${response.status}).` });
-  }
-
-  try {
-    const data = await response.json();
-    const choice = data.choices?.[0];
-    if (choice?.message?.refusal) return reply(200, { found: false, answer: "", cited: [], fromThisMeeting: false });
-    const result = JSON.parse(choice?.message?.content ?? "");
+    if (message.stop_reason === "refusal") {
+      return reply(200, { found: false, answer: "", cited: [], fromThisMeeting: false });
+    }
+    const text = message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+    const result = JSON.parse(text);
     const cited = (Array.isArray(result.cited) ? result.cited : []).filter(
       (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= sources.length,
     );
@@ -164,7 +154,20 @@ Deno.serve(async (req) => {
       fromThisMeeting: found && Boolean(result.fromThisMeeting),
     });
   } catch (error) {
-    console.error("Answer was not valid JSON", error);
+    if (outOfCredit(error)) {
+      return reply(402, { error: "The Anthropic account has no credits left. Add credits at console.anthropic.com → Billing, then try again." });
+    }
+    if (error instanceof Anthropic.AuthenticationError) {
+      return reply(503, { error: "Answers are misconfigured: the Anthropic API key was rejected." });
+    }
+    if (error instanceof Anthropic.RateLimitError) {
+      return reply(429, { error: "Captain is busy right now. Try again in a moment." });
+    }
+    if (error instanceof Anthropic.APIError) {
+      console.error("Anthropic API error", error.status, error.message);
+      return reply(502, { error: `The answer service failed (${error.status}).` });
+    }
+    console.error("Answer failed", error);
     return reply(502, { error: "The answer came back garbled." });
   }
 });
