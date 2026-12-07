@@ -1,17 +1,17 @@
+// Deployed to the fillsign Supabase project, whose secrets hold the OpenAI
+// key (OPENAI_API_KEY). CAPTAIN_OPENAI_MODEL may name a model other than the
+// default without affecting the other apps in that project.
 // Turns a meeting's rough notes and transcript into Captain's write-up.
 //
-// Claude merges what the user typed with what was said: the user's own points
-// are kept (lightly tidied) and flagged, Captain adds what they missed, and
-// action items come out with owners and dates. The Anthropic API key stays
-// in this function's secrets as ANTHROPIC_API_KEY.
+// An OpenAI model merges what the user typed with what was said: the user's
+// own points are kept (lightly tidied) and flagged, Captain adds what they
+// missed, and action items come out with owners and dates. The OpenAI API key
+// stays in this function's secrets as OPENAI_API_KEY; CAPTAIN_OPENAI_MODEL may name a
+// different model than the default.
 
-import Anthropic from "npm:@anthropic-ai/sdk@1.8.0";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-/** The API says so when the account has run out of credits (a 400, not a 402). */
-function outOfCredit(error: unknown): boolean {
-  return error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message);
-}
+const MODEL = Deno.env.get("CAPTAIN_OPENAI_MODEL") || "gpt-5";
 
 const MAX_PER_HOUR = 30;
 /** Roughly three hours of conversation. Longer input is refused, never cut. */
@@ -102,8 +102,9 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return reply(405, { error: "Use POST." });
 
-  if (!Deno.env.get("ANTHROPIC_API_KEY")) {
-    return reply(503, { error: "Write-ups are not set up yet: ANTHROPIC_API_KEY is missing." });
+  const apiKey = Deno.env.get("OPENAI_API_KEY");
+  if (!apiKey) {
+    return reply(503, { error: "Write-ups are not set up yet: OPENAI_API_KEY is missing." });
   }
 
   let input: { title?: string; myNotes?: string; transcript?: Segment[] };
@@ -130,13 +131,13 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
   const { count, error: countError } = await db
-    .from("memo_token_grants")
+    .from("captain_ai_usage")
     .select("id", { count: "exact", head: true })
     .eq("caller", caller)
     .gte("created_at", new Date(Date.now() - 3_600_000).toISOString());
   if (countError) return reply(500, { error: "Could not check the rate limit." });
   if ((count ?? 0) >= MAX_PER_HOUR) return reply(429, { error: "Too many write-ups this hour. Try again shortly." });
-  await db.from("memo_token_grants").insert({ caller });
+  await db.from("captain_ai_usage").insert({ caller });
 
   const userContent = [
     `<title>${title || "(none)"}</title>`,
@@ -144,54 +145,54 @@ Deno.serve(async (req) => {
     `<transcript>\n${conversation || "(no transcript)"}\n</transcript>`,
   ].join("\n\n");
 
-  const client = new Anthropic();
+  let response: Response;
   try {
-    const stream = client.beta.messages.stream({
-      model: "claude-opus-5-5",
-      max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      // If Claude Opus 5.5 declines, the API retries on a suitable model.
-      fallbacks: "default",
-      system: SYSTEM,
-      output_config: {
-        effort: "medium",
-        format: { type: "json_schema", schema: SCHEMA },
-      },
-      messages: [{ role: "user", content: userContent }],
+    response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: MODEL,
+        reasoning_effort: "medium",
+        max_completion_tokens: 16000,
+        response_format: { type: "json_schema", json_schema: { name: "writeup", strict: true, schema: SCHEMA } },
+        messages: [
+          { role: "system", content: SYSTEM },
+          { role: "user", content: userContent },
+        ],
+      }),
     });
-    const message = await stream.finalMessage();
-
-    if (message.stop_reason === "refusal") {
-      return reply(422, { error: "This meeting couldn't be written up." });
-    }
-    if (message.stop_reason === "max_tokens") {
-      return reply(500, { error: "The write-up was too long to finish. Try again." });
-    }
-    const text = message.content
-      .map((block) => (block.type === "text" ? block.text : ""))
-      .join("");
-    const writeup = JSON.parse(text);
-    return reply(200, { writeup });
   } catch (error) {
-    if (error instanceof Anthropic.RateLimitError) {
+    console.error("Could not reach OpenAI", error);
+    return reply(502, { error: "Couldn't reach the write-up service. Try again." });
+  }
+
+  if (!response.ok) {
+    const detail = await response.text();
+    console.error("OpenAI error", response.status, detail.slice(0, 500));
+    if (response.status === 401) {
+      return reply(503, { error: "Write-ups are misconfigured: the OpenAI API key was rejected." });
+    }
+    if (response.status === 429) {
+      // OpenAI uses 429 both for "slow down" and for an empty account.
+      if (detail.includes("insufficient_quota")) return reply(402, { error: "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again." });
       return reply(429, { error: "Captain is busy right now. Try again in a minute." });
     }
-    if (outOfCredit(error)) {
-      return reply(402, { error: "The Anthropic account has no credits left. Add credits at console.anthropic.com → Billing, then try again." });
+    return reply(502, { error: `The write-up service failed (${response.status}). Try again.` });
+  }
+
+  try {
+    const data = await response.json();
+    const choice = data.choices?.[0];
+    if (choice?.message?.refusal) {
+      return reply(422, { error: "This meeting couldn't be written up." });
     }
-    if (error instanceof Anthropic.AuthenticationError) {
-      console.error("Anthropic rejected the API key");
-      return reply(503, { error: "Write-ups are misconfigured: the Anthropic API key was rejected. Check ANTHROPIC_API_KEY in Supabase." });
+    if (choice?.finish_reason === "length") {
+      return reply(500, { error: "The write-up was too long to finish. Try again." });
     }
-    if (error instanceof Anthropic.APIError) {
-      console.error("Anthropic API error", error.status, error.message);
-      return reply(502, { error: `The write-up service failed (${error.status}). Try again.` });
-    }
-    if (error instanceof SyntaxError) {
-      console.error("Write-up was not valid JSON");
-      return reply(502, { error: "The write-up came back garbled. Try again." });
-    }
-    console.error("Write-up failed", error);
-    return reply(500, { error: "The write-up failed. Try again." });
+    const writeup = JSON.parse(choice?.message?.content ?? "");
+    return reply(200, { writeup });
+  } catch (error) {
+    console.error("Write-up was not valid JSON", error);
+    return reply(502, { error: "The write-up came back garbled. Try again." });
   }
 });

@@ -7,16 +7,20 @@ enum Backend {
     static let supabaseURL = URL(string: "https://owmjaetntlnugtaelvkr.supabase.co")!
     /// Public by design: it only identifies the project to its functions.
     static let publishableKey = "sb_publishable_CefXaO3ZU7sUQ2fhIsxl-g_ne1k313q"
+    /// The write-up runs in a second project (fillsign), whose secrets hold the OpenAI key.
+    static let aiURL = URL(string: "https://qxicmbqqyedtggaowvrr.supabase.co")!
+    static let aiPublishableKey = "sb_publishable_2DraoIRP7pOVEWa6syJeFQ_iA6qyw5M"
 
     struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
     }
 
-    private static func function(_ name: String) -> URLRequest {
-        var request = URLRequest(url: supabaseURL.appendingPathComponent("functions/v1/\(name)"))
+    private static func function(_ name: String, ai: Bool = false) -> URLRequest {
+        let base = ai ? aiURL : supabaseURL
+        var request = URLRequest(url: base.appendingPathComponent("functions/v1/\(name)"))
         request.httpMethod = "POST"
-        request.setValue(publishableKey, forHTTPHeaderField: "apikey")
+        request.setValue(ai ? aiPublishableKey : publishableKey, forHTTPHeaderField: "apikey")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return request
     }
@@ -100,7 +104,7 @@ enum Backend {
         struct Reply: Decodable {
             let writeup: Writeup
         }
-        var request = function("memo-writeup")
+        var request = function("captain-writeup", ai: true)
         request.timeoutInterval = 300
         request.httpBody = try JSONEncoder().encode(Body(title: "", myNotes: "", transcript: transcript))
         let (data, response) = try await send(request)

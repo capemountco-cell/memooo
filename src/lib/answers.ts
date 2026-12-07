@@ -8,7 +8,7 @@
  * [2]; otherwise the overlay says "Nothing certain found".
  */
 
-import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./config";
+import { AI_PUBLISHABLE_KEY, AI_URL } from "./config";
 import type { Note, SearchHit } from "./native";
 
 /** Short asides that end in "?" but aren't asking anything. */
@@ -86,9 +86,9 @@ export async function answerQuestion(
 ): Promise<Answer> {
   let response: Response;
   try {
-    response = await fetch(`${SUPABASE_URL}/functions/v1/memo-answer`, {
+    response = await fetch(`${AI_URL}/functions/v1/captain-answer`, {
       method: "POST",
-      headers: { apikey: SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+      headers: { apikey: AI_PUBLISHABLE_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({
         question,
         transcript: note.transcript.slice(-RECENT_LINES),

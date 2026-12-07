@@ -1,14 +1,14 @@
 /** Asking Captain's backend to write up a meeting from the notes and transcript. */
 
-import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./config";
+import { AI_PUBLISHABLE_KEY, AI_URL } from "./config";
 import type { Note, Writeup } from "./native";
 
 export async function requestWriteup(note: Note): Promise<Writeup> {
   let response: Response;
   try {
-    response = await fetch(`${SUPABASE_URL}/functions/v1/memo-writeup`, {
+    response = await fetch(`${AI_URL}/functions/v1/captain-writeup`, {
       method: "POST",
-      headers: { apikey: SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+      headers: { apikey: AI_PUBLISHABLE_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({ title: note.title, myNotes: note.myNotes, transcript: note.transcript }),
     });
   } catch {
