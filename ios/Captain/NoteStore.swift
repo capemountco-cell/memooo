@@ -19,6 +19,11 @@ final class NoteStore: ObservableObject {
         try? FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
         load()
         // Anything interrupted mid-way (the app was closed) picks up again.
+        for var note in notes where note.stage == .recording {
+            // The app was closed mid-recording: keep what was captured.
+            note.stage = note.transcript.isEmpty && note.myNotes.isEmpty ? .done : .writingUp
+            update(note)
+        }
         for note in notes where note.stage == .transcribing || note.stage == .writingUp {
             process(note.id)
         }
@@ -44,7 +49,7 @@ final class NoteStore: ObservableObject {
         let name = url.deletingPathExtension().lastPathComponent
         let note = Note(
             id: id,
-            title: name.isEmpty || name.hasPrefix("Audio") ? Note.untitled : name,
+            title: name.isEmpty || name.hasPrefix("Audio") ? Note.untitledCall : name,
             createdAt: Self.recordedAt(url) ?? Date(),
             durationSecs: Self.duration(of: target),
             audioFile: target.lastPathComponent,
@@ -69,7 +74,10 @@ final class NoteStore: ObservableObject {
         }
         Task {
             do {
-                if note.transcript.isEmpty {
+                if note.isLive, note.transcript.isEmpty, note.myNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw Backend.Failure(message: "Nothing was said or typed, so there's nothing to write up.")
+                }
+                if note.transcript.isEmpty, !note.isLive {
                     let audio = recordings.appendingPathComponent(note.audioFile)
                     let result = try await Backend.transcribe(file: audio)
                     guard !result.segments.isEmpty else {
@@ -80,9 +88,15 @@ final class NoteStore: ObservableObject {
                     note.stage = .writingUp
                     update(note)
                 }
-                let writeup = try await Backend.writeUp(transcript: note.transcript)
+                let latest = self.note(id) ?? note
+                let writeup = try await Backend.writeUp(
+                    transcript: latest.transcript,
+                    myNotes: latest.myNotes,
+                    title: latest.hasTitle ? latest.title : ""
+                )
+                note = self.note(id) ?? latest
                 note.writeup = writeup
-                if note.title == Note.untitled, !writeup.title.isEmpty { note.title = writeup.title }
+                if !note.hasTitle, !writeup.title.isEmpty { note.title = writeup.title }
                 note.stage = .done
                 update(note)
             } catch {
@@ -91,6 +105,72 @@ final class NoteStore: ObservableObject {
                 update(note)
             }
         }
+    }
+
+    // MARK: Live notes
+
+    /// A new note recorded on this phone. Returns its id and where its audio goes.
+    func createLiveNote() -> (id: String, audio: URL) {
+        let id = UUID().uuidString
+        let audio = recordings.appendingPathComponent("\(id).m4a")
+        let note = Note(
+            id: id, title: Note.untitled, createdAt: Date(), durationSecs: 0,
+            audioFile: audio.lastPathComponent, transcript: [], writeup: nil,
+            stage: .recording, error: nil, typedNotes: "", live: true
+        )
+        notes.insert(note, at: 0)
+        save()
+        return (id, audio)
+    }
+
+    /// Finished lines from the live transcript, each put in at its place in
+    /// time and joined onto the same speaker's turn when it continues it.
+    func appendSegments(_ id: String, _ segments: [Segment]) {
+        guard var note = note(id) else { return }
+        for incoming in segments {
+            let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let at = (note.transcript.lastIndex { $0.startSecs <= incoming.startSecs }).map { $0 + 1 } ?? 0
+            let continues: Bool = {
+                guard at > 0 else { return false }
+                let previous = note.transcript[at - 1]
+                guard previous.speaker == incoming.speaker else { return false }
+                let unfinished = !(previous.text.last.map { ".?!".contains($0) } ?? false)
+                return incoming.startSecs - previous.startSecs <= 30 || unfinished
+            }()
+            if continues {
+                note.transcript[at - 1].text += " " + text
+            } else {
+                note.transcript.insert(Segment(speaker: incoming.speaker, startSecs: incoming.startSecs, text: text), at: at)
+            }
+        }
+        update(note)
+    }
+
+    func setMyNotes(_ id: String, _ text: String) {
+        guard var note = note(id), note.myNotes != text else { return }
+        note.typedNotes = text
+        update(note)
+    }
+
+    /// Recording stopped: keep its length and write it up.
+    func finishLive(_ id: String, durationSecs: Int) {
+        guard var note = note(id) else { return }
+        note.durationSecs = durationSecs
+        let audio = recordings.appendingPathComponent(note.audioFile)
+        if !FileManager.default.fileExists(atPath: audio.path) { note.audioFile = "" }
+        note.stage = .writingUp
+        update(note)
+        process(id)
+    }
+
+    /// Run the write-up again (after more notes were typed, say).
+    func writeUpAgain(_ id: String) {
+        guard var note = note(id), !note.transcript.isEmpty || !note.myNotes.isEmpty else { return }
+        note.stage = .writingUp
+        note.error = nil
+        update(note)
+        process(id)
     }
 
     func rename(_ id: String, to title: String) {
@@ -102,7 +182,9 @@ final class NoteStore: ObservableObject {
 
     func delete(_ id: String) {
         guard let note = note(id) else { return }
-        try? FileManager.default.removeItem(at: recordings.appendingPathComponent(note.audioFile))
+        if !note.audioFile.isEmpty {
+            try? FileManager.default.removeItem(at: recordings.appendingPathComponent(note.audioFile))
+        }
         notes.removeAll { $0.id == id }
         save()
     }
@@ -110,6 +192,9 @@ final class NoteStore: ObservableObject {
     /// The note as plain text, for sharing.
     func text(of note: Note) -> String {
         var lines = ["# \(note.title)", ""]
+        if !note.myNotes.isEmpty {
+            lines += ["## My notes", note.myNotes, ""]
+        }
         if let writeup = note.writeup {
             for section in writeup.sections {
                 lines.append("## \(section.heading)")
