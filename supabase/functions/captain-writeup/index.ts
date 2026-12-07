@@ -1,14 +1,17 @@
+// Deployed to the fillsign Supabase project, whose secrets hold the OpenAI
+// key (OPENAI_API_KEY). CAPTAIN_OPENAI_MODEL may name a model other than the
+// default without affecting the other apps in that project.
 // Turns a meeting's rough notes and transcript into Captain's write-up.
 //
 // An OpenAI model merges what the user typed with what was said: the user's
 // own points are kept (lightly tidied) and flagged, Captain adds what they
 // missed, and action items come out with owners and dates. The OpenAI API key
-// stays in this function's secrets as OPENAI_API_KEY; OPENAI_MODEL may name a
+// stays in this function's secrets as OPENAI_API_KEY; CAPTAIN_OPENAI_MODEL may name a
 // different model than the default.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-5";
+const MODEL = Deno.env.get("CAPTAIN_OPENAI_MODEL") || "gpt-5";
 
 const MAX_PER_HOUR = 30;
 /** Roughly three hours of conversation. Longer input is refused, never cut. */
@@ -128,13 +131,13 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
   const { count, error: countError } = await db
-    .from("memo_token_grants")
+    .from("captain_ai_usage")
     .select("id", { count: "exact", head: true })
     .eq("caller", caller)
     .gte("created_at", new Date(Date.now() - 3_600_000).toISOString());
   if (countError) return reply(500, { error: "Could not check the rate limit." });
   if ((count ?? 0) >= MAX_PER_HOUR) return reply(429, { error: "Too many write-ups this hour. Try again shortly." });
-  await db.from("memo_token_grants").insert({ caller });
+  await db.from("captain_ai_usage").insert({ caller });
 
   const userContent = [
     `<title>${title || "(none)"}</title>`,
@@ -170,7 +173,9 @@ Deno.serve(async (req) => {
       return reply(503, { error: "Write-ups are misconfigured: the OpenAI API key was rejected." });
     }
     if (response.status === 429) {
-      return reply(429, { error: "Captain is busy right now (or the OpenAI account is out of credit). Try again in a minute." });
+      // OpenAI uses 429 both for "slow down" and for an empty account.
+      if (detail.includes("insufficient_quota")) return reply(402, { error: "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again." });
+      return reply(429, { error: "Captain is busy right now. Try again in a minute." });
     }
     return reply(502, { error: `The write-up service failed (${response.status}). Try again.` });
   }

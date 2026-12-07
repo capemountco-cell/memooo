@@ -1,3 +1,6 @@
+// Deployed to the fillsign Supabase project, whose secrets hold the OpenAI
+// key (OPENAI_API_KEY). CAPTAIN_OPENAI_MODEL may name a model other than the
+// default without affecting the other apps in that project.
 // Live help during a meeting: "Assist", "What should I say?", a typed
 // question, or a question about what is on the user's screen.
 //
@@ -7,8 +10,8 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-/** OPENAI_MODEL in the function's secrets overrides the default. */
-const MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-5";
+/** CAPTAIN_OPENAI_MODEL in the function's secrets overrides the default. */
+const MODEL = Deno.env.get("CAPTAIN_OPENAI_MODEL") || "gpt-5";
 
 const MAX_PER_HOUR = 120;
 /** About twenty minutes of talk; older lines are dropped by the app first. */
@@ -94,13 +97,13 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
   const { count, error: countError } = await db
-    .from("memo_token_grants")
+    .from("captain_ai_usage")
     .select("id", { count: "exact", head: true })
     .eq("caller", caller)
     .gte("created_at", new Date(Date.now() - 3_600_000).toISOString());
   if (countError) return reply(500, { error: "Could not check the rate limit." });
   if ((count ?? 0) >= MAX_PER_HOUR) return reply(429, { error: "That's a lot of questions this hour. Try again shortly." });
-  await db.from("memo_token_grants").insert({ caller });
+  await db.from("captain_ai_usage").insert({ caller });
 
   const text = [
     `<transcript>\n${conversation || "(nothing said yet)"}\n</transcript>`,
@@ -145,8 +148,10 @@ Deno.serve(async (req) => {
           const reason =
             response.status === 401
               ? "Live help is misconfigured: the OpenAI API key was rejected."
-              : response.status === 429
-                ? "Captain is busy right now (or the OpenAI account is out of credit). Try again in a moment."
+              : response.status === 429 && detail.includes("insufficient_quota")
+                ? "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again."
+                : response.status === 429
+                ? "Captain is busy right now. Try again in a moment."
                 : `Live help failed (${response.status}). Try again.`;
           controller.enqueue(encoder.encode(`(${reason})`));
           return;

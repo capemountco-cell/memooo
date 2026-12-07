@@ -1,0 +1,48 @@
+# Builds Captain for iPhone as an unsigned .ipa. Sideloadly or AltStore signs
+# it with your own Apple ID when installing it on your phone.
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    name: iPhone app (.ipa)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build for iPhone (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project Captain.xcodeproj \
+            -scheme Captain \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package Captain.ipa
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Captain.app Payload/
+          zip -qry Captain.ipa Payload
+          ls -lh Captain.ipa
+      - name: Upload Captain.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Captain-ipa
+          path: ios/Captain.ipa
+          if-no-files-found: error

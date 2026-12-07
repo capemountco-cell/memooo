@@ -1,6 +1,6 @@
 /** Live help during a call, streamed from Captain's backend as it is written. */
 
-import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./config";
+import { AI_PUBLISHABLE_KEY, AI_URL } from "./config";
 import type { Note } from "./native";
 
 export type AssistMode = "assist" | "say" | "ask" | "screen";
@@ -33,9 +33,9 @@ export async function streamAssist(
 ): Promise<string> {
   let response: Response;
   try {
-    response = await fetch(`${SUPABASE_URL}/functions/v1/memo-assist`, {
+    response = await fetch(`${AI_URL}/functions/v1/captain-assist`, {
       method: "POST",
-      headers: { apikey: SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+      headers: { apikey: AI_PUBLISHABLE_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({
         mode: request.mode,
         question: request.question ?? "",

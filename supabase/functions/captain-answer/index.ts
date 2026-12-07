@@ -1,3 +1,6 @@
+// Deployed to the fillsign Supabase project, whose secrets hold the OpenAI
+// key (OPENAI_API_KEY). CAPTAIN_OPENAI_MODEL may name a model other than the
+// default without affecting the other apps in that project.
 // Answers a question asked in a meeting, only from sources, with citations.
 //
 // The app detects a question in the live transcript, searches the user's past
@@ -6,11 +9,11 @@
 // marking each claim with the source it came from ([1], [2]); otherwise it
 // says nothing was found, so the overlay shows "Nothing certain found" rather
 // than a confident guess. The key is OPENAI_API_KEY in the function secrets;
-// OPENAI_MODEL may name a different model than the default.
+// CAPTAIN_OPENAI_MODEL may name a different model than the default.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-5";
+const MODEL = Deno.env.get("CAPTAIN_OPENAI_MODEL") || "gpt-5";
 const MAX_PER_HOUR = 200;
 const MAX_TRANSCRIPT_CHARS = 30_000;
 const MAX_SOURCES = 8;
@@ -102,13 +105,13 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
   const { count, error: countError } = await db
-    .from("memo_token_grants")
+    .from("captain_ai_usage")
     .select("id", { count: "exact", head: true })
     .eq("caller", caller)
     .gte("created_at", new Date(Date.now() - 3_600_000).toISOString());
   if (countError) return reply(500, { error: "Could not check the rate limit." });
   if ((count ?? 0) >= MAX_PER_HOUR) return reply(429, { error: "That's a lot of questions this hour. Try again shortly." });
-  await db.from("memo_token_grants").insert({ caller });
+  await db.from("captain_ai_usage").insert({ caller });
 
   const numbered = sources.length
     ? sources.map((source, i) => `[${i + 1}] ${source.title} (${source.date})\n${source.text}`).join("\n\n")
@@ -143,6 +146,7 @@ Deno.serve(async (req) => {
     const detail = await response.text();
     console.error("OpenAI error", response.status, detail.slice(0, 500));
     if (response.status === 401) return reply(503, { error: "Answers are misconfigured: the OpenAI API key was rejected." });
+    if (response.status === 429 && detail.includes("insufficient_quota")) return reply(402, { error: "The OpenAI account has no credits left. Add credits at platform.openai.com → Billing, then try again." });
     if (response.status === 429) return reply(429, { error: "Captain is busy right now. Try again in a moment." });
     return reply(502, { error: `The answer service failed (${response.status}).` });
   }
