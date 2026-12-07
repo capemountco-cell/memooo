@@ -1,17 +1,19 @@
 import SwiftUI
 import AVFoundation
 
-/// One call: its write-up, its transcript, and playback.
+/// One meeting: your notes, the write-up, the transcript, and playback.
 struct NoteView: View {
     @EnvironmentObject private var store: NoteStore
     @Environment(\.dismiss) private var dismiss
     let noteID: String
     @State private var tab: Tab = .writeup
+    @State private var editedNotes = ""
+    @State private var copied = false
     @State private var renaming = false
     @State private var newTitle = ""
     @StateObject private var player = Player()
 
-    enum Tab { case writeup, transcript }
+    enum Tab { case notes, writeup, transcript }
 
     var body: some View {
         Group {
@@ -40,32 +42,50 @@ struct NoteView: View {
                     }
                     .accessibilityHint("Tap to rename")
 
-                PlayerBar(player: player, file: store.recordings.appendingPathComponent(note.audioFile))
-                    .padding(.top, 18)
+                if !note.audioFile.isEmpty {
+                    PlayerBar(player: player, file: store.recordings.appendingPathComponent(note.audioFile))
+                        .padding(.top, 18)
+                }
 
                 switch note.stage {
+                case .recording:
+                    Working(text: "Still recording…")
                 case .transcribing:
                     Working(text: "Transcribing the call…")
                 case .writingUp:
                     Working(text: "Writing it up…")
                     transcript(note)
                 case .failed:
-                    Failed(message: note.error ?? "Something went wrong.") { store.process(note.id) }
+                    Failed(message: note.error ?? "Something went wrong.") {
+                        note.isLive ? store.writeUpAgain(note.id) : store.process(note.id)
+                    }
                     if !note.transcript.isEmpty { transcript(note) }
                 case .done:
                     if !note.speakers.isEmpty {
                         FlowRow(items: note.speakers).padding(.top, 18)
                     }
                     Picker("View", selection: $tab) {
+                        Text("My notes").tag(Tab.notes)
                         Text("Written up").tag(Tab.writeup)
                         Text("Transcript").tag(Tab.transcript)
                     }
                     .pickerStyle(.segmented)
                     .padding(.top, 18)
-                    if tab == .writeup, let writeup = note.writeup {
-                        WriteupView(writeup: writeup)
-                    } else {
-                        transcript(note)
+                    switch tab {
+                    case .notes:
+                        notesEditor(note)
+                    case .writeup:
+                        if let writeup = note.writeup {
+                            WriteupView(writeup: writeup)
+                        } else {
+                            Text("No write-up yet.").foregroundStyle(Theme.muted).padding(.top, 20)
+                        }
+                    case .transcript:
+                        if note.transcript.isEmpty {
+                            Text("Nothing was transcribed.").foregroundStyle(Theme.muted).padding(.top, 20)
+                        } else {
+                            transcript(note)
+                        }
                     }
                 }
             }
@@ -76,9 +96,15 @@ struct NoteView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    ShareLink(item: store.text(of: note)) { Label("Share as text", systemImage: "square.and.arrow.up") }
-                    Button { store.process(note.id) } label: { Label("Write up again", systemImage: "arrow.clockwise") }
-                        .disabled(note.transcript.isEmpty)
+                    ShareLink(item: store.text(of: note)) { Label("Share", systemImage: "square.and.arrow.up") }
+                    Button {
+                        UIPasteboard.general.string = store.text(of: note)
+                    } label: { Label("Copy as Markdown", systemImage: "doc.on.doc") }
+                    Button {
+                        tab = .writeup
+                        note.isLive ? store.writeUpAgain(note.id) : store.process(note.id)
+                    } label: { Label("Write up again", systemImage: "arrow.clockwise") }
+                        .disabled(note.transcript.isEmpty && note.myNotes.isEmpty)
                     Button(role: .destructive) {
                         player.stop()
                         store.delete(note.id)
@@ -94,6 +120,25 @@ struct NoteView: View {
             Button("Save") { store.rename(note.id, to: newTitle) }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    @ViewBuilder
+    private func notesEditor(_ note: Note) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextEditor(text: $editedNotes)
+                .font(.system(size: 16))
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 220)
+                .padding(10)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+                .onAppear { editedNotes = note.myNotes }
+                .onChange(of: editedNotes) { _, text in store.setMyNotes(note.id, text) }
+            Text("Edit your notes, then use Write up again to fold them in.")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(.top, 16)
     }
 
     private func meta(_ note: Note) -> String {
@@ -145,9 +190,10 @@ private struct WriteupView: View {
                     ForEach(section.points, id: \.self) { point in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Circle().fill(Theme.taupe).frame(width: 5, height: 5).offset(y: -3)
+                            // Your own points in ink, what Captain added in grey, as on the Mac.
                             Text(point.text)
                                 .font(.system(size: 16))
-                                .foregroundStyle(Theme.ink)
+                                .foregroundStyle(point.fromYou ? Theme.ink : Theme.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

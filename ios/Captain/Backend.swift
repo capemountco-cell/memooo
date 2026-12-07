@@ -94,8 +94,8 @@ enum Backend {
         return out
     }
 
-    /// Ask the backend to write the call up from its transcript.
-    static func writeUp(transcript: [Segment]) async throws -> Writeup {
+    /// Ask the backend to write the meeting up from what was typed and said.
+    static func writeUp(transcript: [Segment], myNotes: String = "", title: String = "") async throws -> Writeup {
         struct Body: Encodable {
             let title: String
             let myNotes: String
@@ -106,13 +106,85 @@ enum Backend {
         }
         var request = function("captain-writeup", ai: true)
         request.timeoutInterval = 300
-        request.httpBody = try JSONEncoder().encode(Body(title: "", myNotes: "", transcript: transcript))
+        request.httpBody = try JSONEncoder().encode(Body(title: title, myNotes: myNotes, transcript: transcript))
         let (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             throw Failure(message: errorMessage(data, status: status, fallback: "The write-up failed"))
         }
         return try JSONDecoder().decode(Reply.self, from: data).writeup
+    }
+
+    /// The answer to a question asked in the meeting, only from the transcript
+    /// and the numbered past-note passages; `found` is false when they don't say.
+    struct Answer: Decodable, Hashable {
+        let found: Bool
+        let answer: String
+        let cited: [Int]
+        let fromThisMeeting: Bool
+    }
+
+    static func answer(question: String, transcript: [Segment], hits: [Search.Hit]) async throws -> Answer {
+        struct Source: Encodable { let title: String; let date: String; let text: String }
+        struct Body: Encodable { let question: String; let transcript: [Segment]; let sources: [Source] }
+        var request = function("captain-answer", ai: true)
+        request.timeoutInterval = 60
+        let sources = hits.map {
+            Source(title: $0.noteTitle, date: $0.date.formatted(.dateTime.month(.abbreviated).day()), text: $0.text)
+        }
+        request.httpBody = try JSONEncoder().encode(Body(question: question, transcript: Array(transcript.suffix(60)), sources: sources))
+        let (data, response) = try await send(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw Failure(message: errorMessage(data, status: status, fallback: "Answers failed"))
+        }
+        return try JSONDecoder().decode(Answer.self, from: data)
+    }
+
+    enum AssistMode: String {
+        case assist, say, ask
+        var label: String {
+            switch self {
+            case .assist: return "Assist"
+            case .say: return "What should I say?"
+            case .ask: return "Answer"
+            }
+        }
+    }
+
+    /// Live help, streamed: `onText` gets the whole answer so far as it arrives.
+    static func assist(
+        mode: AssistMode,
+        question: String,
+        myNotes: String,
+        transcript: [Segment],
+        onText: @escaping @MainActor (String) -> Void
+    ) async throws {
+        struct Body: Encodable { let mode: String; let question: String; let myNotes: String; let transcript: [Segment] }
+        var request = function("captain-assist", ai: true)
+        request.timeoutInterval = 120
+        request.httpBody = try JSONEncoder().encode(
+            Body(mode: mode.rawValue, question: question, myNotes: myNotes, transcript: Array(transcript.suffix(80)))
+        )
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch {
+            throw Failure(message: "Can't reach Captain's server. Check your internet connection.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status != 200 {
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            throw Failure(message: errorMessage(data, status: status, fallback: "Live help failed"))
+        }
+        var text = ""
+        for try await character in bytes.characters {
+            text.append(character)
+            let soFar = text
+            await onText(soFar)
+        }
     }
 
     private static func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
